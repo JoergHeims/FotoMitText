@@ -1,0 +1,132 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>StampCam</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icons/icon-192.png">
+<meta name="theme-color" content="#1a73e8">
+<style>
+  :root { --bg:#f6f7f9; --fg:#1b1d21; --card:#fff; --accent:#1a73e8; --border:#d5d8dd; color-scheme: light dark; }
+  @media (prefers-color-scheme: dark) { :root { --bg:#14161a; --fg:#eceef1; --card:#1f2228; --border:#363a42; } }
+  * { box-sizing:border-box; }
+  body { margin:0; font-family:system-ui,sans-serif; background:var(--bg); color:var(--fg); }
+  main { max-width:560px; margin:0 auto; padding:16px; display:flex; flex-direction:column; gap:12px; }
+  h1 { margin:4px 0; font-size:1.5rem; }
+  button, .btn { font:inherit; font-weight:600; padding:14px; border:0; border-radius:12px; background:var(--accent); color:#fff; width:100%; text-align:center; text-decoration:none; cursor:pointer; }
+  button.secondary { background:var(--card); color:var(--fg); border:1px solid var(--border); }
+  button:disabled { opacity:.5; }
+  input[type=text] { font:inherit; padding:14px; border-radius:12px; border:1px solid var(--border); background:var(--card); color:var(--fg); width:100%; }
+  canvas { width:100%; height:auto; border-radius:12px; background:var(--card); display:block; }
+  #editor { display:none; flex-direction:column; gap:12px; }
+  #status { min-height:1.4em; font-size:.95rem; }
+</style>
+</head>
+<body>
+<main>
+  <h1>StampCam</h1>
+  <input id="file" type="file" accept="image/*" capture="environment" hidden>
+  <button id="take">Foto aufnehmen</button>
+
+  <div id="editor">
+    <canvas id="canvas"></canvas>
+    <input id="text" type="text" placeholder="Text für das Foto" autocomplete="off">
+    <button id="share">In Galerie speichern / teilen</button>
+    <button id="download" class="secondary">Als Datei herunterladen</button>
+  </div>
+  <div id="status" role="status"></div>
+</main>
+
+<script>
+const $ = id => document.getElementById(id);
+const canvas = $('canvas'), ctx = canvas.getContext('2d');
+let bitmap = null, photoDate = new Date();
+
+function setStatus(msg) { $('status').textContent = msg; }
+const pad = n => String(n).padStart(2, '0');
+function stampText(d) {
+  return `${pad(d.getDate())}.${pad(d.getMonth()+1)}.${d.getFullYear()} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+}
+
+function render() {
+  if (!bitmap) return;
+  const maxSide = 4096, scale = Math.min(1, maxSide / Math.max(bitmap.width, bitmap.height));
+  const w = Math.round(bitmap.width * scale), h = Math.round(bitmap.height * scale);
+  canvas.width = w; canvas.height = h;
+  ctx.drawImage(bitmap, 0, 0, w, h);
+
+  const size = Math.min(w, h) * 0.04, margin = size, maxW = w * 0.7;
+  ctx.font = `bold ${size}px system-ui, sans-serif`;
+  ctx.textAlign = 'right'; ctx.textBaseline = 'alphabetic';
+  ctx.lineJoin = 'round'; ctx.lineWidth = size * 0.18;
+
+  // Zeilen umbrechen
+  const lines = [];
+  for (const para of $('text').value.trim().split('\n')) {
+    if (!para) continue;
+    let line = '';
+    for (const word of para.split(/\s+/)) {
+      const test = line ? line + ' ' + word : word;
+      if (line && ctx.measureText(test).width > maxW) { lines.push(line); line = word; } else line = test;
+    }
+    if (line) lines.push(line);
+  }
+  lines.push(stampText(photoDate));
+
+  const lh = size * 1.25;
+  let y = h - margin - (lines.length - 1) * lh;
+  for (const line of lines) {
+    ctx.strokeStyle = '#000'; ctx.strokeText(line, w - margin, y);
+    ctx.fillStyle = '#fff';   ctx.fillText(line, w - margin, y);
+    y += lh;
+  }
+}
+
+$('take').onclick = () => $('file').click();
+$('file').onchange = async e => {
+  const f = e.target.files[0];
+  if (!f) return;
+  try {
+    bitmap = await createImageBitmap(f, { imageOrientation: 'from-image' });
+    photoDate = new Date(f.lastModified || Date.now());
+    $('editor').style.display = 'flex';
+    $('take').textContent = 'Neues Foto aufnehmen';
+    setStatus('');
+    render();
+  } catch (err) { setStatus('Foto konnte nicht geladen werden: ' + err.message); }
+  e.target.value = '';
+};
+$('text').oninput = render;
+
+const toBlob = () => new Promise(res => canvas.toBlob(res, 'image/jpeg', 0.95));
+const fileName = () => {
+  const d = new Date();
+  return `StampCam_${d.getFullYear()}${pad(d.getMonth()+1)}${pad(d.getDate())}_${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}.jpg`;
+};
+
+async function download() {
+  const blob = await toBlob();
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob); a.download = fileName();
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+  setStatus('Heruntergeladen. Du findest das Bild im Ordner „Downloads“.');
+}
+
+$('download').onclick = download;
+$('share').onclick = async () => {
+  const blob = await toBlob();
+  const file = new File([blob], fileName(), { type: 'image/jpeg' });
+  if (navigator.canShare && navigator.canShare({ files: [file] })) {
+    try {
+      await navigator.share({ files: [file] });
+      setStatus('Wähle im Menü „Galerie“ oder „Fotos“, um das Bild zu speichern.');
+    } catch (err) { if (err.name !== 'AbortError') setStatus('Fehler: ' + err.message); }
+  } else { download(); }
+};
+
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
+</script>
+</body>
+</html>
